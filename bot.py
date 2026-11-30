@@ -1,127 +1,341 @@
-import asyncio
-import os
-from datetime import datetime
-from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
-from aiogram.fsm.storage.memory import MemoryStorage
+# -*- coding: utf-8 -*-
+"""
+Бот отзывов для кофейни.
+Работает на стандартной библиотеке Python (без внешних зависимостей).
+Ищет токен и ID владельца под всеми популярными именами переменных окружения.
+"""
 
-# ===== НАСТРОЙКИ =====
-# TOKEN и OWNER_ID задаются в переменных окружения хостинга
-TOKEN = os.getenv("TOKEN")
-OWNER_ID = int(os.getenv("OWNER_ID", "0"))
-REVIEW_URL = "https://yandex.ru/maps/org/kofe_seychas/92180884721/reviews/"
-PROMO = "СПАСИБО10"  # промокод на скидку
-SHOP_NAME = "Кофе Сейчас"
-# =====================
+import os
+import json
+import time
+import random
+import logging
+import urllib.request
+import urllib.parse
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+log = logging.getLogger("reviews")
+
+# ----------------------------------------------------------------------------
+# НАСТРОЙКИ
+# ----------------------------------------------------------------------------
+
+SHOP_NAME = "Кофе Здесть&Сейчас"
+
+# Ссылка на отзывы о кофейне на Яндекс Картах.
+REVIEW_URL = "https://yandex.ru/maps/?text=%D0%9A%D0%BE%D1%84%D0%B5%20%D0%97%D0%B4%D0%B5%D1%81%D1%82%D1%8C%26%D0%A1%D0%B5%D0%B9%D1%87%D0%B0%D1%81%20%D0%A1%D0%BE%D0%B2%D0%B5%D1%82%D1%81%D0%BA%D0%B8%D0%B9%20%D0%BF%D1%80%D0%BE%D1%81%D0%BF%D0%B5%D0%BA%D1%82%2047%D0%90%20%D0%9A%D0%B0%D0%BB%D0%B8%D0%BD%D0%B8%D0%BD%D0%B3%D1%80%D0%B0%D0%B4"
+
+PROMO_CODES = [
+    "СПАСИБО10", "УЮТ15", "КОФЕ5", "ГОСТЬ10", "ТЕПЛО15",
+]
 
 CATEGORIES = {
-    "coffee": "☕ Кофе и еда",
-    "place": "🏠 Кофейня (чистота, атмосфера)",
-    "staff": "👤 Сотрудник и обслуживание",
-}
-
-HINTS = {
-    "coffee": "Что именно не так: вкус, температура, долго ждали, цена?",
-    "place": "Что не понравилось: чистота, музыка, холодно/жарко, мало мест?",
-    "staff": "Что не так в обслуживании: вежливость, скорость, ошибки в заказе?",
+    "coffee": ("☕ Кофе и еда", "напиток, десерт, свежесть, вкус"),
+    "place": ("🏠 Место и атмосфера", "уют, музыка, чистота, Wi-Fi"),
+    "staff": ("👤 Сотрудник", "скорость, вежливость, помощь"),
 }
 
 
-class Form(StatesGroup):
-    text = State()
+def pick_env(names, default=None):
+    """Возвращает первое непустое значение из списка имён переменных."""
+    for name in names:
+        value = os.environ.get(name)
+        if value and value.strip():
+            return value.strip()
+    return default
 
 
-dp = Dispatcher(storage=MemoryStorage())
+TOKEN = pick_env([
+    "TOKEN", "BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "TG_BOT_TOKEN",
+    "TELEGRAM_TOKEN", "API_TOKEN", "BOT_API_TOKEN", "TOKEN_BOT",
+])
+
+OWNER_ID = pick_env([
+    "OWNER_ID", "OWNER", "OWNERID", "ADMIN_ID", "ADMIN",
+    "TELEGRAM_CHAT_ID", "CHAT_ID", "OWNER_TELEGRAM_ID",
+])
+
+API = "https://api.telegram.org/bot{token}/{method}"
+
+# состояние диалогов: chat_id -> {"cat": ..., "rating": ...}
+sessions = {}
 
 
-def category_kb():
-    rows = [[InlineKeyboardButton(text=name, callback_data=f"c:{key}")]
-            for key, name in CATEGORIES.items()]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+# ----------------------------------------------------------------------------
+# TELEGRAM API
+# ----------------------------------------------------------------------------
+
+def api(method, **params):
+    url = API.format(token=TOKEN, method=method)
+    data = json.dumps(params).encode("utf-8") if params else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore")
+        log.error("HTTP %s на %s: %s", e.code, method, body)
+        return {"ok": False, "description": body}
+    except Exception as e:
+        log.error("Сеть на %s: %s", method, e)
+        return {"ok": False, "description": str(e)}
 
 
-def stars_kb(cat):
-    row = [InlineKeyboardButton(text=f"{i} ⭐", callback_data=f"r:{cat}:{i}") for i in range(1, 6)]
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+def send(chat_id, text, keyboard=None, preview=False):
+    params = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": not preview,
+    }
+    if keyboard:
+        params["reply_markup"] = {"inline_keyboard": keyboard}
+    return api("sendMessage", **params)
 
 
-def after_kb(with_link):
+def edit(chat_id, message_id, text, keyboard=None):
+    params = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if keyboard:
+        params["reply_markup"] = {"inline_keyboard": keyboard}
+    return api("editMessageText", **params)
+
+
+def answer_callback(callback_id, text=""):
+    api("answerCallbackQuery", callback_query_id=callback_id, text=text)
+
+
+# ----------------------------------------------------------------------------
+# КЛАВИАТУРЫ
+# ----------------------------------------------------------------------------
+
+def categories_keyboard():
     rows = []
-    if with_link:
-        rows.append([InlineKeyboardButton(text="Оставить отзыв на Картах", url=REVIEW_URL)])
-    rows.append([InlineKeyboardButton(text="Оценить что-то ещё", callback_data="again")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    for key, (title, _hint) in CATEGORIES.items():
+        rows.append([{"text": title, "callback_data": "cat:" + key}])
+    return rows
 
 
-@dp.message(CommandStart())
-async def start(m: Message, state: FSMContext):
-    await state.clear()
-    await m.answer(
-        f"Здравствуйте! 👋 Это кофейня «{SHOP_NAME}».\n"
-        "Помогите нам стать лучше. Что хотите оценить?",
-        reply_markup=category_kb(),
+def stars_keyboard(cat):
+    row = [
+        {"text": str(n) + " ⭐", "callback_data": "rate:" + cat + ":" + str(n)}
+        for n in range(1, 6)
+    ]
+    return [row]
+
+
+# ----------------------------------------------------------------------------
+# ТЕКСТЫ
+# ----------------------------------------------------------------------------
+
+def welcome_text():
+    return (
+        "Здравствуйте! Это <b>" + SHOP_NAME + "</b> 👋\n\n"
+        "Нам важно знать, как всё прошло. Выберите, о чём хотите рассказать — "
+        "это займёт меньше минуты."
     )
 
 
-@dp.callback_query(F.data == "again")
-async def again(c: CallbackQuery, state: FSMContext):
-    await state.clear()
-    await c.message.answer("Что хотите оценить?", reply_markup=category_kb())
-    await c.answer()
-
-
-@dp.callback_query(F.data.startswith("c:"))
-async def choose_category(c: CallbackQuery):
-    cat = c.data[2:]
-    await c.message.answer(f"{CATEGORIES[cat]}\nПоставьте оценку:", reply_markup=stars_kb(cat))
-    await c.answer()
-
-
-@dp.callback_query(F.data.startswith("r:"))
-async def rate(c: CallbackQuery, state: FSMContext):
-    _, cat, r = c.data.split(":")
-    rating = int(r)
-    who = c.from_user.full_name
-    now = datetime.now().strftime("%d.%m %H:%M")
-
-    if rating >= 4:
-        await c.message.answer(
-            f"Спасибо за оценку {rating}/5! 🙌\n"
-            f"Будем рады отзыву на картах, это очень помогает.\n"
-            f"Ваш промокод на скидку: {PROMO}",
-            reply_markup=after_kb(True),
-        )
-        await c.bot.send_message(OWNER_ID, f"✅ {CATEGORIES[cat]}: {rating}/5\n{who}, {now}")
+def thanks_text(rating):
+    if rating == 5:
+        head = "Огромное спасибо! 💛"
     else:
-        await state.set_state(Form.text)
-        await state.update_data(rating=rating, cat=cat)
-        await c.message.answer(f"Нам жаль, что так вышло. 😔\n{HINTS[cat]}\nНапишите пару слов, мы исправим.")
-    await c.answer()
-
-
-@dp.message(Form.text)
-async def got_text(m: Message, state: FSMContext):
-    data = await state.get_data()
-    who = f"@{m.from_user.username}" if m.from_user.username else m.from_user.full_name
-    now = datetime.now().strftime("%d.%m %H:%M")
-    await m.bot.send_message(
-        OWNER_ID,
-        f"⚠️ {CATEGORIES[data['cat']]}: {data['rating']}/5\n{who}, {now}\n\n{m.text}",
-    )
-    await state.clear()
-    await m.answer(
-        f"Спасибо, мы всё прочитаем. Промокод на следующий визит: {PROMO}",
-        reply_markup=after_kb(False),
+        head = "Спасибо за высокую оценку! 💛"
+    return (
+        head + "\n\n"
+        "Нам будет очень приятно, если вы расскажете об этом на картах — "
+        "это лучшая поддержка для маленькой кофейни.\n\n"
+        "А за отзыв — подарок: назовите на кассе код\n"
+        "<b>" + random.choice(PROMO_CODES) + "</b>\n\n"
+        "Хорошего дня!"
     )
 
 
-async def main():
-    bot = Bot(TOKEN)
-    await dp.start_polling(bot)
+def sorry_text():
+    return (
+        "Спасибо, что честно. Нам жаль, что так вышло.\n\n"
+        "Напишите, пожалуйста, одним сообщением, что именно пошло не так — "
+        "мы прочитаем лично и постараемся исправить."
+    )
+
+
+# ----------------------------------------------------------------------------
+# ЛОГИКА
+# ----------------------------------------------------------------------------
+
+def notify_owner(text):
+    if not OWNER_ID:
+        log.warning("OWNER_ID не задан — уведомление не отправлено")
+        return
+    send(OWNER_ID, text)
+
+
+def handle_message(msg):
+    chat_id = msg["chat"]["id"]
+    text = (msg.get("text") or "").strip()
+    user = msg.get("from", {})
+    name = user.get("first_name") or "Гость"
+
+    if text.startswith("/start"):
+        sessions.pop(chat_id, None)
+        send(chat_id, welcome_text(), categories_keyboard())
+        return
+
+    session = sessions.get(chat_id)
+    if session and session.get("rating") and not session.get("done"):
+        # это текст-жалоба
+        cat = session["cat"]
+        rating = session["rating"]
+        title = CATEGORIES[cat][0]
+        sessions[chat_id]["done"] = True
+
+        send(
+            chat_id,
+            "Записали. Спасибо, что нашли время — это правда помогает.\n\n"
+            "Если хотите, оставьте отзыв и на картах: иногда это быстрее "
+            "доводит проблему до руководства.\n" + REVIEW_URL,
+        )
+
+        notify_owner(
+            "⚠️ <b>Недовольный гость</b>\n"
+            "Категория: " + title + "\n"
+            "Оценка: " + str(rating) + "/5\n"
+            "Гость: " + name + " (id " + str(chat_id) + ")\n\n"
+            "Текст: " + (text or "—")
+        )
+        return
+
+    send(chat_id, welcome_text(), categories_keyboard())
+
+
+def handle_callback(cb):
+    data = cb.get("data", "")
+    cb_id = cb["id"]
+    msg = cb.get("message", {})
+    chat_id = msg.get("chat", {}).get("id")
+    message_id = msg.get("message_id")
+    user = cb.get("from", {})
+    name = user.get("first_name") or "Гость"
+
+    if data.startswith("cat:"):
+        cat = data.split(":", 1)[1]
+        if cat not in CATEGORIES:
+            answer_callback(cb_id)
+            return
+        title, hint = CATEGORIES[cat]
+        sessions[chat_id] = {"cat": cat, "rating": None, "done": False}
+        answer_callback(cb_id)
+        edit(
+            chat_id, message_id,
+            title + "\n\nОцените по шкале от 1 до 5.\n"
+            "<i>Что смотрим: " + hint + "</i>",
+            stars_keyboard(cat),
+        )
+        return
+
+    if data.startswith("rate:"):
+        _, cat, rating_str = data.split(":")
+        rating = int(rating_str)
+        if cat not in CATEGORIES:
+            answer_callback(cb_id)
+            return
+        title = CATEGORIES[cat][0]
+        session = sessions.setdefault(chat_id, {})
+        session.update({"cat": cat, "rating": rating, "done": False})
+        answer_callback(cb_id)
+
+        if rating >= 4:
+            session["done"] = True
+            sessions.pop(chat_id, None)
+            edit(chat_id, message_id, thanks_text(rating))
+            send(
+                chat_id,
+                "Оставить отзыв на Яндекс Картах",
+                [[{"text": "⭐ Оставить отзыв", "url": REVIEW_URL}]],
+            )
+            notify_owner(
+                "✅ <b>Хороший отзыв</b>\n"
+                "Категория: " + title + "\n"
+                "Оценка: " + str(rating) + "/5\n"
+                "Гость: " + name + " (id " + str(chat_id) + ")"
+            )
+        else:
+            edit(chat_id, message_id, sorry_text())
+            notify_owner(
+                "⚠️ <b>Низкая оценка</b>\n"
+                "Категория: " + title + "\n"
+                "Оценка: " + str(rating) + "/5\n"
+                "Гость: " + name + " (id " + str(chat_id) + ")\n"
+                "Ждём комментарий..."
+            )
+        return
+
+    answer_callback(cb_id)
+
+
+# ----------------------------------------------------------------------------
+# ЗАПУСК
+# ----------------------------------------------------------------------------
+
+def main():
+    log.info("=== Старт бота ===")
+    if TOKEN:
+        log.info("TOKEN: найден, длина %s", len(TOKEN))
+    else:
+        log.error("TOKEN: НЕ НАЙДЕН. Добавьте переменную TOKEN в настройках бота.")
+        log.error("Доступные переменные: %s", sorted(os.environ.keys()))
+        return
+    if OWNER_ID:
+        log.info("OWNER_ID: %s", OWNER_ID)
+    else:
+        log.warning("OWNER_ID: не задан, уведомления владельцу не придут")
+
+    me = api("getMe")
+    if not me.get("ok"):
+        log.error("getMe не прошёл: %s", me.get("description"))
+        return
+    log.info("Бот: @%s (%s)", me["result"].get("username"), me["result"].get("id"))
+
+    api("deleteWebhook")
+    log.info("Ожидание сообщений...")
+
+    offset = 0
+    while True:
+        try:
+            resp = api(
+                "getUpdates",
+                offset=offset,
+                timeout=30,
+                allowed_updates=["message", "callback_query"],
+            )
+            if not resp.get("ok"):
+                time.sleep(3)
+                continue
+            for upd in resp.get("result", []):
+                offset = upd["update_id"] + 1
+                try:
+                    if "message" in upd:
+                        handle_message(upd["message"])
+                    elif "callback_query" in upd:
+                        handle_callback(upd["callback_query"])
+                except Exception as e:
+                    log.exception("Ошибка обработки: %s", e)
+        except Exception as e:
+            log.exception("Ошибка цикла: %s", e)
+            time.sleep(3)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
