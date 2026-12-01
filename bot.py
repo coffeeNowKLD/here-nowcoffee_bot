@@ -10,6 +10,8 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
+    BotCommand,
+    MenuButtonCommands,
 )
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -18,14 +20,9 @@ from aiogram.enums import ParseMode
 #  НАСТРОЙКИ
 # ============================================================
 
-# Токен берём из переменной окружения BOT_TOKEN.
-# Если её нет — используется значение ниже (замените на свой).
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9228180703:AAFyjHxg-K_6KZBSIThp7OqvKp393mqt4w8")
-
-# ID администраторов (кому приходят оценки). Впишите свой Telegram ID.
 ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "0").split(",") if x.strip().isdigit()]
 
-# Информация о кофейне
 SHOP_NAME = "Здесь&Сейчас Кофе"
 SHOP_ADDRESS = "г. Калининград"          # уточните адрес
 SHOP_HOURS = "Ежедневно 08:00 – 22:00"   # уточните часы
@@ -47,9 +44,6 @@ logger = logging.getLogger(__name__)
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 router = Router()
-
-# ⚠️ ВАЖНО: подключаем роутер к диспетчеру.
-# Без этой строки все хендлеры ниже не работают (Update is not handled).
 dp.include_router(router)
 
 
@@ -57,7 +51,6 @@ dp.include_router(router)
 #  QR-КОД (без сторонних библиотек — через внешний сервис)
 # ============================================================
 def qr_image_url(data: str) -> str:
-    """Возвращает ссылку на PNG-картинку QR-кода."""
     return f"https://api.qrserver.com/v1/create-qr-code/?size=500x500&data={quote(data)}"
 
 
@@ -90,35 +83,30 @@ def rating_kb() -> InlineKeyboardMarkup:
     )
 
 
+WELCOME_TEXT = (
+    f"☕ <b>{SHOP_NAME}</b>\n\n"
+    f"📍 {SHOP_ADDRESS}\n"
+    f"🕐 {SHOP_HOURS}\n\n"
+    "Мы рады видеть вас! Выберите действие ниже 👇"
+)
+
+
 # ============================================================
 #  ХЕНДЛЕРЫ
 # ============================================================
+
+# /start — показываем меню
 @router.message(Command("start"))
 async def cmd_start(message: Message):
-    text = (
-        f"☕ <b>{SHOP_NAME}</b>\n\n"
-        f"📍 {SHOP_ADDRESS}\n"
-        f"🕐 {SHOP_HOURS}\n\n"
-        "Мы рады видеть вас! Выберите действие ниже 👇"
-    )
-    await message.answer(text, reply_markup=main_menu())
+    await message.answer(WELCOME_TEXT, reply_markup=main_menu())
 
 
+# /qr — сразу QR-код
 @router.message(Command("qr"))
 async def cmd_qr(message: Message):
     await message.answer_photo(
         qr_image_url(YANDEX_REVIEW_URL),
         caption="📱 Наведите камеру, чтобы открыть страницу отзывов и оставить оценку ⭐",
-    )
-
-
-@router.message(Command("help"))
-async def cmd_help(message: Message):
-    await message.answer(
-        "Доступные команды:\n"
-        "/start — главное меню\n"
-        "/qr — QR-код для отзыва\n"
-        "/help — помощь"
     )
 
 
@@ -196,19 +184,38 @@ async def cb_about(call: CallbackQuery):
 
 @router.callback_query(F.data == "back")
 async def cb_back(call: CallbackQuery):
-    await call.message.edit_text(
-        f"☕ <b>{SHOP_NAME}</b>\n\nВыберите действие 👇",
-        reply_markup=main_menu(),
-    )
+    await call.message.edit_text(WELCOME_TEXT, reply_markup=main_menu())
     await call.answer()
+
+
+# ============================================================
+#  ЛЮБОЕ СООБЩЕНИЕ — сразу показываем меню
+#  (чтобы клиенту НЕ нужно было писать /start)
+# ============================================================
+@router.message()
+async def any_message(message: Message):
+    await message.answer(WELCOME_TEXT, reply_markup=main_menu())
 
 
 # ============================================================
 #  ЗАПУСК
 # ============================================================
+async def set_commands():
+    """Кнопка «Меню» у поля ввода — клиент тапает и видит действия."""
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="☕ Меню"),
+            BotCommand(command="qr", description="📱 QR-код для отзыва"),
+        ]
+    )
+    # Кнопка «Меню» слева от поля ввода
+    await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+
+
 async def main():
     logger.info("Бот запускается...")
     await bot.delete_webhook(drop_pending_updates=True)
+    await set_commands()
     logger.info("Start polling")
     await dp.start_polling(bot)
 
