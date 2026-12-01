@@ -34,12 +34,15 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 # ===================== НАСТРОЙКИ =====================
-# Лучше задавать через переменные окружения в Bothost.
-TOKEN = os.getenv("BOT_TOKEN", "PUT_TOKEN_HERE")
-OWNER_ID = int(os.getenv("OWNER_ID", "0"))  # ваш Telegram ID
-YANDEX_URL = os.getenv("YANDEX_URL", "https://yandex.ru/maps/org/XXXXXXXX/reviews/")
-SHOP_NAME = os.getenv("SHOP_NAME", "Кофейня")
-STAFF = [s.strip() for s in os.getenv("STAFF", "Анна,Игорь,Мария").split(",") if s.strip()]
+# Впишите свои значения в кавычки ниже.
+TOKEN = os.getenv("BOT_TOKEN", "PUT_TOKEN_HERE")   # токен из @BotFather
+OWNER_ID = int(os.getenv("OWNER_ID", "0"))         # ваш Telegram ID (только цифры)
+YANDEX_URL = os.getenv(
+    "YANDEX_URL",
+    "https://yandex.ru/maps/org/kofe_seychas/92180884721/reviews/",
+)
+SHOP_NAME = os.getenv("SHOP_NAME", "Кофе сейчас")
+STAFF = [s.strip() for s in os.getenv("STAFF", "Артем,Надя").split(",") if s.strip()]
 DB_PATH = os.getenv("DB_PATH", "reviews.db")
 TZ_OFFSET = int(os.getenv("TZ_OFFSET", "3"))  # часовой пояс (Москва = 3)
 
