@@ -5,6 +5,7 @@ import os
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -15,8 +16,6 @@ from aiogram.types import (
 )
 
 # ==================== НАСТРОЙКИ ====================
-# Токен берётся из переменных окружения Bothost.
-# Если задаёте прямо здесь — впишите строку в кавычках.
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬТЕ_СЮДА_ТОКЕН")
 
 # ID администраторов, которым приходят отзывы (через запятую)
@@ -34,6 +33,35 @@ SHOP_HOURS = "Ежедневно 08:00 – 22:00"
 # Список сотрудников
 STAFF = ["Артем", "Надя"]
 
+# ==================== МЕНЮ КОФЕЙНИ ====================
+# ⚠️ ЭТО ПРИМЕР! Замените позиции и цены на свои.
+# Формат: ("Название", "Описание.\n💰 Цена ₽")
+MENU = {
+    "coffee": {
+        "title": "☕ Кофе",
+        "items": [
+            ("Эспрессо", "Крепкий эспрессо.\n💰 120 ₽"),
+            ("Американо", "Эспрессо с горячей водой.\n💰 150 ₽"),
+            ("Капучино", "Эспрессо с молочной пенкой.\n💰 200 ₽"),
+            ("Латте", "Мягкий кофе с молоком.\n💰 220 ₽"),
+        ],
+    },
+    "bakery": {
+        "title": "🥐 Выпечка",
+        "items": [
+            ("Круассан", "Свежий слоёный круассан.\n💰 150 ₽"),
+            ("Синнабон", "Булочка с корицей.\n💰 220 ₽"),
+        ],
+    },
+    "desserts": {
+        "title": "🍰 Десерты",
+        "items": [
+            ("Чизкейк", "Нежный чизкейк.\n💰 280 ₽"),
+            ("Тирамису", "Итальянский десерт.\n💰 300 ₽"),
+        ],
+    },
+}
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -44,10 +72,10 @@ router = Router()
 
 # ==================== СОСТОЯНИЯ ====================
 class Form(StatesGroup):
-    staff_rating = State()      # выбор оценки сотрудника
-    staff_comment = State()     # комментарий о сотруднике
-    shop_rating = State()       # оценка кофейни
-    shop_comment = State()      # комментарий о кофейне
+    staff_rating = State()
+    staff_comment = State()
+    shop_rating = State()
+    shop_comment = State()
 
 
 # ==================== КЛАВИАТУРЫ ====================
@@ -56,6 +84,7 @@ def main_menu() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [InlineKeyboardButton(text="⭐ Оценить сотрудника", callback_data="staff_start")],
             [InlineKeyboardButton(text="📝 Оставить отзыв о кофейне", callback_data="shop_start")],
+            [InlineKeyboardButton(text="📖 Меню", callback_data="menu")],
             [InlineKeyboardButton(text="ℹ️ О кофейне", callback_data="about")],
         ]
     )
@@ -66,6 +95,7 @@ def staff_menu() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=f"👤 {name}", callback_data=f"staff:{name}")]
         for name in STAFF
     ]
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="main")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -81,6 +111,7 @@ def rating_menu(prefix: str) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="4 ⭐", callback_data=f"{prefix}:4"),
                 InlineKeyboardButton(text="5 ⭐", callback_data=f"{prefix}:5"),
             ],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="main")],
         ]
     )
 
@@ -93,6 +124,33 @@ def skip_menu(prefix: str) -> InlineKeyboardMarkup:
     )
 
 
+def menu_categories() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=data["title"], callback_data=f"cat:{key}")]
+        for key, data in MENU.items()
+    ]
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="main")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def category_items(key: str) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=name, callback_data=f"item:{key}:{i}")]
+        for i, (name, _) in enumerate(MENU[key]["items"])
+    ]
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def item_view(key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"cat:{key}")],
+            [InlineKeyboardButton(text="🏠 В начало", callback_data="main")],
+        ]
+    )
+
+
 def menu_text() -> str:
     return (
         f"☕️ <b>{SHOP_NAME}</b>\n\n"
@@ -100,14 +158,12 @@ def menu_text() -> str:
     )
 
 
-# ==================== ХЕНДЛЕРЫ ====================
-@router.message()
-async def any_message(message: Message, state: FSMContext):
-    """Любое сообщение (без активного диалога) показывает главное меню."""
-    current = await state.get_state()
-    if current is not None:
-        return  # идёт заполнение отзыва — не мешаем
-    await message.answer(menu_text(), reply_markup=main_menu())
+# ==================== ОБЩИЕ ХЕНДЛЕРЫ ====================
+@router.callback_query(F.data == "main")
+async def back_to_main(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.message.answer(menu_text(), reply_markup=main_menu())
+    await call.answer()
 
 
 @router.callback_query(F.data == "about")
@@ -121,11 +177,53 @@ async def about(call: CallbackQuery):
     await call.answer()
 
 
-# ---------- Оценка сотрудника ----------
+# ==================== МЕНЮ КОФЕЙНИ ====================
+@router.callback_query(F.data == "menu")
+async def show_menu(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.message.answer(
+        "📖 <b>Наше меню</b>\n\nВыберите категорию 👇",
+        reply_markup=menu_categories(),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("cat:"))
+async def show_category(call: CallbackQuery):
+    key = call.data.split(":", 1)[1]
+    if key not in MENU:
+        await call.answer("Категория не найдена", show_alert=True)
+        return
+    await call.message.answer(
+        f"<b>{MENU[key]['title']}</b>\n\nВыберите позицию 👇",
+        reply_markup=category_items(key),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("item:"))
+async def show_item(call: CallbackQuery):
+    _, key, index = call.data.split(":", 2)
+    index = int(index)
+    if key not in MENU or index >= len(MENU[key]["items"]):
+        await call.answer("Позиция не найдена", show_alert=True)
+        return
+    name, description = MENU[key]["items"][index]
+    await call.message.answer(
+        f"<b>{name}</b>\n\n{description}",
+        reply_markup=item_view(key),
+    )
+    await call.answer()
+
+
+# ==================== ОЦЕНКА СОТРУДНИКА ====================
 @router.callback_query(F.data == "staff_start")
 async def staff_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(Form.staff_rating)
-    await call.message.answer("Выберите сотрудника, которого хотите оценить 👇", reply_markup=staff_menu())
+    await call.message.answer(
+        "Выберите сотрудника, которого хотите оценить 👇",
+        reply_markup=staff_menu(),
+    )
     await call.answer()
 
 
@@ -155,7 +253,7 @@ async def staff_rate(call: CallbackQuery, state: FSMContext):
 @router.callback_query(Form.staff_comment, F.data == "scom:skip")
 async def staff_skip(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
-    await send_staff_review(call.bot, data, comment="—")
+    await send_staff_review(call.bot, data, call.from_user, comment="—")
     await state.clear()
     await call.message.answer("Спасибо за отзыв! 💛", reply_markup=main_menu())
     await call.answer()
@@ -164,12 +262,12 @@ async def staff_skip(call: CallbackQuery, state: FSMContext):
 @router.message(Form.staff_comment)
 async def staff_comment(message: Message, state: FSMContext):
     data = await state.get_data()
-    await send_staff_review(message.bot, data, comment=message.text)
+    await send_staff_review(message.bot, data, message.from_user, comment=message.text)
     await state.clear()
     await message.answer("Спасибо за отзыв! 💛", reply_markup=main_menu())
 
 
-# ---------- Отзыв о кофейне ----------
+# ==================== ОТЗЫВ О КОФЕЙНЕ ====================
 @router.callback_query(F.data == "shop_start")
 async def shop_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(Form.shop_rating)
@@ -206,13 +304,23 @@ async def shop_comment(message: Message, state: FSMContext):
     await message.answer("Спасибо за отзыв! 💛", reply_markup=main_menu())
 
 
+# ==================== ГЛАВНОЕ МЕНЮ (ПОСЛЕДНИМ!) ====================
+# ⚠️ ВАЖНО: этот хендлер должен быть ПОСЛЕДНИМ в файле.
+# Он ловит любое сообщение, когда отзыв НЕ заполняется.
+@router.message(StateFilter(None))
+async def any_message(message: Message):
+    await message.answer(menu_text(), reply_markup=main_menu())
+
+
 # ==================== ОТПРАВКА АДМИНАМ ====================
-async def send_staff_review(bot: Bot, data: dict, comment: str):
+async def send_staff_review(bot: Bot, data: dict, user, comment: str):
+    username = f"@{user.username}" if user.username else "—"
     text = (
         "⭐️ <b>Новый отзыв о сотруднике</b>\n\n"
         f"👤 Сотрудник: <b>{data.get('staff', '—')}</b>\n"
         f"🌟 Оценка: {data.get('rating', '—')}/5\n"
-        f"💬 Комментарий: {comment}"
+        f"💬 Комментарий: {comment}\n\n"
+        f"👤 От: {user.full_name} ({username})"
     )
     await _broadcast(bot, text)
 
