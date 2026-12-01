@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from urllib.parse import quote
 
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.filters import Command
@@ -9,13 +10,9 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
-    BufferedInputFile,
 )
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-
-import qrcode
-from io import BytesIO
 
 # ============================================================
 #  НАСТРОЙКИ
@@ -25,7 +22,7 @@ from io import BytesIO
 # Если её нет — используется значение ниже (замените на свой).
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9228180703:AAFyjHxg-K_6KZBSIThp7OqvKp393mqt4w8")
 
-# ID администраторов (кому приходят отзывы/заявки). Впишите свой Telegram ID.
+# ID администраторов (кому приходят оценки). Впишите свой Telegram ID.
 ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "0").split(",") if x.strip().isdigit()]
 
 # Информация о кофейне
@@ -57,6 +54,14 @@ dp.include_router(router)
 
 
 # ============================================================
+#  QR-КОД (без сторонних библиотек — через внешний сервис)
+# ============================================================
+def qr_image_url(data: str) -> str:
+    """Возвращает ссылку на PNG-картинку QR-кода."""
+    return f"https://api.qrserver.com/v1/create-qr-code/?size=500x500&data={quote(data)}"
+
+
+# ============================================================
 #  КЛАВИАТУРЫ
 # ============================================================
 def main_menu() -> InlineKeyboardMarkup:
@@ -85,25 +90,6 @@ def rating_kb() -> InlineKeyboardMarkup:
     )
 
 
-def staff_kb() -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=f"☕ {name}", callback_data=f"staff:{name}")] for name in STAFF]
-    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-# ============================================================
-#  QR-КОД
-# ============================================================
-def make_qr_png(data: str) -> bytes:
-    qr = qrcode.QRCode(version=None, box_size=10, border=2)
-    qr.add_data(data)
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
 # ============================================================
 #  ХЕНДЛЕРЫ
 # ============================================================
@@ -120,10 +106,8 @@ async def cmd_start(message: Message):
 
 @router.message(Command("qr"))
 async def cmd_qr(message: Message):
-    png = make_qr_png(YANDEX_REVIEW_URL)
-    photo = BufferedInputFile(png, filename="review_qr.png")
     await message.answer_photo(
-        photo,
+        qr_image_url(YANDEX_REVIEW_URL),
         caption="📱 Наведите камеру, чтобы открыть страницу отзывов и оставить оценку ⭐",
     )
 
@@ -155,10 +139,8 @@ async def cb_review(call: CallbackQuery):
 
 @router.callback_query(F.data == "qr")
 async def cb_qr(call: CallbackQuery):
-    png = make_qr_png(YANDEX_REVIEW_URL)
-    photo = BufferedInputFile(png, filename="review_qr.png")
     await call.message.answer_photo(
-        photo,
+        qr_image_url(YANDEX_REVIEW_URL),
         caption="📱 Наведите камеру, чтобы оставить отзыв ⭐",
     )
     await call.answer()
@@ -177,7 +159,6 @@ async def cb_rate(call: CallbackQuery):
 async def cb_score(call: CallbackQuery):
     score = call.data.split(":")[1]
     stars = "⭐" * int(score)
-    # Уведомляем админов
     for admin_id in ADMIN_IDS:
         try:
             await bot.send_message(
@@ -227,7 +208,6 @@ async def cb_back(call: CallbackQuery):
 # ============================================================
 async def main():
     logger.info("Бот запускается...")
-    # Удаляем вебхук и сбрасываем старые апдейты, чтобы не было конфликтов
     await bot.delete_webhook(drop_pending_updates=True)
     logger.info("Start polling")
     await dp.start_polling(bot)
