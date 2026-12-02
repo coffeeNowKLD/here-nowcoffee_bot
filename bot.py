@@ -5,7 +5,8 @@ import os
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import StateFilter
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -18,7 +19,9 @@ from aiogram.types import (
 # ==================== НАСТРОЙКИ ====================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬТЕ_СЮДА_ТОКЕН")
 
-# ID администраторов, которым приходят отзывы (через запятую)
+# ID администраторов, которым приходят отзывы (через запятую).
+# ⚠️ Если репозиторий публичный — задавайте их только через переменную окружения,
+# а дефолт оставьте пустым.
 ADMIN_IDS = [
     int(x)
     for x in os.getenv("ADMIN_IDS", "1199003423,1314638582").split(",")
@@ -76,6 +79,16 @@ class Form(StatesGroup):
     staff_comment = State()
     shop_rating = State()
     shop_comment = State()
+
+
+# ==================== ВСПОМОГАТЕЛЬНОЕ ====================
+async def safe_edit(call: CallbackQuery, text: str, reply_markup=None) -> None:
+    """Редактирует сообщение, не падая при 'message is not modified'."""
+    try:
+        await call.message.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e):
+            await call.message.answer(text, reply_markup=reply_markup)
 
 
 # ==================== КЛАВИАТУРЫ ====================
@@ -158,21 +171,39 @@ def menu_text() -> str:
     )
 
 
+def stars(score) -> str:
+    """Превращает оценку в наглядные звёзды: '4/5 ⭐️⭐️⭐️⭐️'."""
+    try:
+        n = int(score)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{n}/5 {'⭐️' * n}"
+
+
+# ==================== /start ====================
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(menu_text(), reply_markup=main_menu())
+
+
 # ==================== ОБЩИЕ ХЕНДЛЕРЫ ====================
 @router.callback_query(F.data == "main")
 async def back_to_main(call: CallbackQuery, state: FSMContext):
     await state.clear()
-    await call.message.answer(menu_text(), reply_markup=main_menu())
+    await safe_edit(call, menu_text(), main_menu())
     await call.answer()
 
 
 @router.callback_query(F.data == "about")
 async def about(call: CallbackQuery):
-    await call.message.answer(
+    await safe_edit(
+        call,
         f"☕️ <b>{SHOP_NAME}</b>\n\n"
         f"📍 {SHOP_ADDRESS}\n"
         f"🕐 {SHOP_HOURS}\n\n"
-        "Спасибо, что выбираете нас! 💛"
+        "Спасибо, что выбираете нас! 💛",
+        main_menu(),
     )
     await call.answer()
 
@@ -181,9 +212,10 @@ async def about(call: CallbackQuery):
 @router.callback_query(F.data == "menu")
 async def show_menu(call: CallbackQuery, state: FSMContext):
     await state.clear()
-    await call.message.answer(
+    await safe_edit(
+        call,
         "📖 <b>Наше меню</b>\n\nВыберите категорию 👇",
-        reply_markup=menu_categories(),
+        menu_categories(),
     )
     await call.answer()
 
@@ -194,9 +226,10 @@ async def show_category(call: CallbackQuery):
     if key not in MENU:
         await call.answer("Категория не найдена", show_alert=True)
         return
-    await call.message.answer(
+    await safe_edit(
+        call,
         f"<b>{MENU[key]['title']}</b>\n\nВыберите позицию 👇",
-        reply_markup=category_items(key),
+        category_items(key),
     )
     await call.answer()
 
@@ -209,9 +242,10 @@ async def show_item(call: CallbackQuery):
         await call.answer("Позиция не найдена", show_alert=True)
         return
     name, description = MENU[key]["items"][index]
-    await call.message.answer(
+    await safe_edit(
+        call,
         f"<b>{name}</b>\n\n{description}",
-        reply_markup=item_view(key),
+        item_view(key),
     )
     await call.answer()
 
@@ -220,9 +254,10 @@ async def show_item(call: CallbackQuery):
 @router.callback_query(F.data == "staff_start")
 async def staff_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(Form.staff_rating)
-    await call.message.answer(
+    await safe_edit(
+        call,
         "Выберите сотрудника, которого хотите оценить 👇",
-        reply_markup=staff_menu(),
+        staff_menu(),
     )
     await call.answer()
 
@@ -231,9 +266,10 @@ async def staff_start(call: CallbackQuery, state: FSMContext):
 async def staff_chosen(call: CallbackQuery, state: FSMContext):
     name = call.data.split(":", 1)[1]
     await state.update_data(staff=name)
-    await call.message.answer(
+    await safe_edit(
+        call,
         f"Вы выбрали: <b>{name}</b>\n\nПоставьте оценку 👇",
-        reply_markup=rating_menu("srate"),
+        rating_menu("srate"),
     )
     await call.answer()
 
@@ -243,9 +279,10 @@ async def staff_rate(call: CallbackQuery, state: FSMContext):
     score = call.data.split(":", 1)[1]
     await state.update_data(rating=score)
     await state.set_state(Form.staff_comment)
-    await call.message.answer(
+    await safe_edit(
+        call,
         "Спасибо! Хотите добавить комментарий? Напишите его сообщением или пропустите 👇",
-        reply_markup=skip_menu("scom"),
+        skip_menu("scom"),
     )
     await call.answer()
 
@@ -255,12 +292,15 @@ async def staff_skip(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     await send_staff_review(call.bot, data, call.from_user, comment="—")
     await state.clear()
-    await call.message.answer("Спасибо за отзыв! 💛", reply_markup=main_menu())
+    await safe_edit(call, "Спасибо за отзыв! 💛", main_menu())
     await call.answer()
 
 
 @router.message(Form.staff_comment)
 async def staff_comment(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("Пожалуйста, отправьте текст или нажмите «Пропустить» 👇")
+        return
     data = await state.get_data()
     await send_staff_review(message.bot, data, message.from_user, comment=message.text)
     await state.clear()
@@ -271,7 +311,7 @@ async def staff_comment(message: Message, state: FSMContext):
 @router.callback_query(F.data == "shop_start")
 async def shop_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(Form.shop_rating)
-    await call.message.answer("Оцените кофейню 👇", reply_markup=rating_menu("crate"))
+    await safe_edit(call, "Оцените кофейню 👇", rating_menu("crate"))
     await call.answer()
 
 
@@ -280,9 +320,10 @@ async def shop_rate(call: CallbackQuery, state: FSMContext):
     score = call.data.split(":", 1)[1]
     await state.update_data(rating=score)
     await state.set_state(Form.shop_comment)
-    await call.message.answer(
+    await safe_edit(
+        call,
         "Спасибо! Хотите добавить комментарий? Напишите его сообщением или пропустите 👇",
-        reply_markup=skip_menu("ccom"),
+        skip_menu("ccom"),
     )
     await call.answer()
 
@@ -292,16 +333,28 @@ async def shop_skip(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     await send_shop_review(call.bot, data, call.from_user, comment="—")
     await state.clear()
-    await call.message.answer("Спасибо за отзыв! 💛", reply_markup=main_menu())
+    await safe_edit(call, "Спасибо за отзыв! 💛", main_menu())
     await call.answer()
 
 
 @router.message(Form.shop_comment)
 async def shop_comment(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("Пожалуйста, отправьте текст или нажмите «Пропустить» 👇")
+        return
     data = await state.get_data()
     await send_shop_review(message.bot, data, message.from_user, comment=message.text)
     await state.clear()
     await message.answer("Спасибо за отзыв! 💛", reply_markup=main_menu())
+
+
+# ==================== ЗАЩИТА ОТ «ЗАСТРЕВАНИЯ» ====================
+# Если юзер в состоянии оценки напишет текст вместо нажатия кнопки —
+# подскажем, что нужно выбрать вариант кнопкой.
+@router.message(Form.staff_rating)
+@router.message(Form.shop_rating)
+async def wrong_rating_input(message: Message):
+    await message.answer("Пожалуйста, выберите вариант кнопкой 👇")
 
 
 # ==================== ГЛАВНОЕ МЕНЮ (ПОСЛЕДНИМ!) ====================
@@ -318,7 +371,7 @@ async def send_staff_review(bot: Bot, data: dict, user, comment: str):
     text = (
         "⭐️ <b>Новый отзыв о сотруднике</b>\n\n"
         f"👤 Сотрудник: <b>{data.get('staff', '—')}</b>\n"
-        f"🌟 Оценка: {data.get('rating', '—')}/5\n"
+        f"🌟 Оценка: {stars(data.get('rating'))}\n"
         f"💬 Комментарий: {comment}\n\n"
         f"👤 От: {user.full_name} ({username})"
     )
@@ -329,7 +382,7 @@ async def send_shop_review(bot: Bot, data: dict, user, comment: str):
     username = f"@{user.username}" if user.username else "—"
     text = (
         "📝 <b>Новый отзыв о кофейне</b>\n\n"
-        f"🌟 Оценка: {data.get('rating', '—')}/5\n"
+        f"🌟 Оценка: {stars(data.get('rating'))}\n"
         f"💬 Комментарий: {comment}\n\n"
         f"👤 От: {user.full_name} ({username})"
     )
@@ -337,6 +390,9 @@ async def send_shop_review(bot: Bot, data: dict, user, comment: str):
 
 
 async def _broadcast(bot: Bot, text: str):
+    if not ADMIN_IDS:
+        logging.warning("ADMIN_IDS пуст — отзыв никому не отправлен: %s", text)
+        return
     for admin_id in ADMIN_IDS:
         try:
             await bot.send_message(admin_id, text)
@@ -356,8 +412,16 @@ async def main():
     logging.info("Бот запускается...")
     logging.info("Администраторы: %s", ADMIN_IDS)
     await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+
+    try:
+        await dp.start_polling(bot)
+    finally:
+        # Корректно закрываем сессию при остановке
+        await bot.session.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        logging.info("Бот остановлен")
