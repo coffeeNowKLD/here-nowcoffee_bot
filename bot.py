@@ -33,6 +33,9 @@ SHOP_NAME = "Здесь&Сейчас Кофе"
 SHOP_ADDRESS = "г. Калининград"
 SHOP_HOURS = "Ежедневно 08:00 – 22:00"
 
+# Ссылка на сайт кофейни
+SHOP_SITE = "https://coffeenowkld.github.io/coffee"
+
 # Список сотрудников
 STAFF = ["Артем", "Надя"]
 
@@ -98,6 +101,7 @@ def main_menu() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="⭐ Оценить сотрудника", callback_data="staff_start")],
             [InlineKeyboardButton(text="📝 Оставить отзыв о кофейне", callback_data="shop_start")],
             [InlineKeyboardButton(text="📖 Меню", callback_data="menu")],
+            [InlineKeyboardButton(text="🌐 Наш сайт", url=SHOP_SITE)],
             [InlineKeyboardButton(text="ℹ️ О кофейне", callback_data="about")],
         ]
     )
@@ -201,7 +205,8 @@ async def about(call: CallbackQuery):
         call,
         f"☕️ <b>{SHOP_NAME}</b>\n\n"
         f"📍 {SHOP_ADDRESS}\n"
-        f"🕐 {SHOP_HOURS}\n\n"
+        f"🕐 {SHOP_HOURS}\n"
+        f"🌐 {SHOP_SITE}\n\n"
         "Спасибо, что выбираете нас! 💛",
         main_menu(),
     )
